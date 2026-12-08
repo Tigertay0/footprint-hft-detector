@@ -88,6 +88,14 @@ class AlertStore:
                 (ticker, kind, session_date, about_et)).fetchone()
         return row is not None
 
+    def unsent(self, since_utc: str) -> list[dict[str, Any]]:
+        """Alerts whose push failed or was held back and never resolved, oldest first. A restarted watcher reads
+        these, because its retry queues do not survive the restart."""
+        with self._lock:
+            return [dict(r) for r in self._db.execute(
+                "SELECT * FROM alerts WHERE notified = 0 AND note IN ('delivery failed', 'held back: hourly limit') "
+                "AND created_utc >= ? ORDER BY id", (since_utc,))]
+
     def mark_notified(self, alert_id: int, delivered: bool, note: str | None = None) -> None:
         with self._lock, self._db:
             self._db.execute("UPDATE alerts SET notified = ?, note = ? WHERE id = ?", (int(delivered), note, alert_id))

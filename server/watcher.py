@@ -26,7 +26,7 @@ import urllib.request
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import time as dtime, timedelta
+from datetime import datetime, time as dtime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal
 
@@ -57,6 +57,7 @@ GAP_AFTER = timedelta(minutes=3)      # a longer pause between checks means the 
 STEP_FAILURES_BEFORE_NOTICE = 3
 TICK_FAILURES_BEFORE_NOTICE = 3
 MAX_DELIVERY_ATTEMPTS = 10
+RECOVER_UNSENT_WITHIN = timedelta(days=3)   # after a restart, alerts the last run left unsent are still named
 DIGEST_LINES = 5
 PING_EVERY = timedelta(minutes=1)
 MIN_TRAINING_SESSIONS = 3
@@ -267,6 +268,22 @@ class Watcher:
         self.pending: list[Pending] = []
         self.held: list[Pending] = []
         self.undelivered: list[str] = []          # alerts given up on, still to be named in a notice
+        self.recovered: list[int] = []            # history rows left unsent by an earlier run, re-marked once named
+
+    def recover_unsent(self) -> None:
+        """The retry queues live in memory, so a restart empties them. Alerts the previous run could not send
+        are named in the next 'not delivered' notice instead of being dropped without a word."""
+        since = (datetime.now(timezone.utc) - RECOVER_UNSENT_WITHIN).isoformat(timespec="seconds")
+        try:
+            rows = self.store.unsent(since)
+        except Exception:                             # noqa: BLE001 - recovery must not stop the watcher starting
+            log.exception("could not read unsent alerts from the history")
+            return
+        for row in rows:
+            self.undelivered.append(f"{row['ticker']} {row['about_et']}")
+            self.recovered.append(int(row["id"]))
+        if rows:
+            log.warning("%s alert(s) from an earlier run were never delivered and will be named in a notice", len(rows))
 
     # -------------------------------------------------------- main loop
     def run_forever(self, stop: threading.Event) -> None:
@@ -606,6 +623,10 @@ class Watcher:
                            + "\n".join(_digest_lines(self.undelivered)), NORMAL, ("warning",), self.cfg.alerts_url)
             if self._push(lost):
                 self.undelivered.clear()
+                # The notice lists the first few and counts the rest, so every recovered row is now reported.
+                for alert_id in self.recovered:       # a later restart must not report them again
+                    self._mark(alert_id, False, "reported undelivered after a restart")
+                self.recovered.clear()
         if self.held and self._window_room(now):
             digest = Message("Footprint: warnings held back earlier",
                              "Held back by the hourly limit:\n" + "\n".join(_digest_lines([p.label for p in self.held])),
@@ -735,7 +756,9 @@ def _run(args: argparse.Namespace, folder: Path) -> int:
     for name in ("SIGINT", "SIGTERM", "SIGBREAK"):
         if hasattr(signal, name):
             signal.signal(getattr(signal, name), lambda *_: stop.set())
-    Watcher(cfg, notifier, store).run_forever(stop)
+    watcher = Watcher(cfg, notifier, store)
+    watcher.recover_unsent()
+    watcher.run_forever(stop)
     store.close()
     return 0
 

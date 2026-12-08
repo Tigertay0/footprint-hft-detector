@@ -589,6 +589,31 @@ def test_an_alert_that_is_given_up_on_is_named_once_messages_get_through(world: 
     assert not watcher.undelivered
 
 
+def test_alerts_left_unsent_by_a_previous_run_are_named_after_a_restart(world: dict, tmp_path: Path) -> None:
+    first, store, rec, clock = make(tmp_path, world, start="10:00", cfg=_cfg(max_alerts_per_hour=1))
+    with_fake_tracker(first, clock)
+    rec.ok = False
+    first._handle("TSLA", event(about="10:01", sent="10:02"))            # push failed
+    rec.ok = True
+    first._handle("TSLA", event(about="10:05", sent="10:06"))            # delivered, uses up the hour
+    first._handle("TSLA", event(about="10:09", sent="10:10"))            # held back by the hourly limit
+    assert len(first.pending) == 1 and len(first.held) == 1
+
+    # The process dies here: a new watcher on the same history starts with empty queues.
+    second, _store, rec2, clock2 = make(tmp_path, world, start="10:20", store=store)
+    assert not second.pending and not second.held
+    second.recover_unsent()
+    second._flush(clock2.t)
+    assert rec2.sent[-1].title == "Footprint: alerts were not delivered"
+    assert "TSLA 10:01" in rec2.sent[-1].body and "TSLA 10:09" in rec2.sent[-1].body
+    assert "TSLA 10:05" not in rec2.sent[-1].body, "a delivered alert is not announced as lost"
+
+    third, _s, rec3, clock3 = make(tmp_path, world, start="10:30", store=store)
+    third.recover_unsent()
+    third._flush(clock3.t)
+    assert not rec3.sent, "alerts already named are not named again on the next restart"
+
+
 def test_a_late_warning_counts_against_the_hourly_cap(world: dict, tmp_path: Path) -> None:
     watcher, _store, rec, clock = make(tmp_path, world, start="10:00", cfg=_cfg(max_alerts_per_hour=1))
     with_fake_tracker(watcher, clock)
