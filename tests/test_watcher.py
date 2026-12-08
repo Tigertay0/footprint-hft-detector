@@ -614,6 +614,44 @@ def test_alerts_left_unsent_by_a_previous_run_are_named_after_a_restart(world: d
     assert not rec3.sent, "alerts already named are not named again on the next restart"
 
 
+def test_an_alert_given_up_on_before_a_restart_is_still_named_after_it(world: dict, tmp_path: Path) -> None:
+    first, store, rec, clock = make(tmp_path, world, start="10:00")
+    with_fake_tracker(first, clock)
+    rec.ok = False
+    first._handle("TSLA", event())
+    for _ in range(W.MAX_DELIVERY_ATTEMPTS):
+        first._flush(clock.t)
+    assert store.recent(1)[0]["note"].startswith("gave up") and first.undelivered == ["TSLA 10:01"]
+
+    # The process dies before any notice gets through.
+    second, _store, rec2, clock2 = make(tmp_path, world, start="10:20", store=store)
+    second.recover_unsent()
+    second._flush(clock2.t)
+    assert rec2.sent[-1].title == "Footprint: alerts were not delivered" and "TSLA 10:01" in rec2.sent[-1].body
+
+    third, _s, rec3, clock3 = make(tmp_path, world, start="10:30", store=store)
+    third.recover_unsent()
+    third._flush(clock3.t)
+    assert not rec3.sent, "an alert already named is not named again on the next restart"
+
+
+def test_a_given_up_alert_named_in_the_same_run_is_not_named_again_after_a_restart(world: dict, tmp_path: Path) -> None:
+    first, store, rec, clock = make(tmp_path, world, start="10:00")
+    with_fake_tracker(first, clock)
+    rec.ok = False
+    first._handle("TSLA", event())
+    for _ in range(W.MAX_DELIVERY_ATTEMPTS):
+        first._flush(clock.t)
+    rec.ok = True
+    first._flush(clock.t)                                              # the notice gets through in the same run
+    assert rec.sent[-1].title == "Footprint: alerts were not delivered"
+
+    second, _store, rec2, clock2 = make(tmp_path, world, start="10:20", store=store)
+    second.recover_unsent()
+    second._flush(clock2.t)
+    assert not rec2.sent
+
+
 def test_a_late_warning_counts_against_the_hourly_cap(world: dict, tmp_path: Path) -> None:
     watcher, _store, rec, clock = make(tmp_path, world, start="10:00", cfg=_cfg(max_alerts_per_hour=1))
     with_fake_tracker(watcher, clock)
