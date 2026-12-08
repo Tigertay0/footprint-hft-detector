@@ -268,7 +268,7 @@ class Watcher:
         self.pending: list[Pending] = []
         self.held: list[Pending] = []
         self.undelivered: list[str] = []          # alerts given up on, still to be named in a notice
-        self.recovered: list[int] = []            # history rows left unsent by an earlier run, re-marked once named
+        self.recovered: list[int] = []            # history rows owed a notice, re-marked once it names them
 
     def recover_unsent(self) -> None:
         """The retry queues live in memory, so a restart empties them. Alerts the previous run could not send
@@ -617,15 +617,17 @@ class Watcher:
                 self._mark(item.alert_id, False, f"gave up after {item.attempts} attempts")
                 self.pending.remove(item)
                 self.undelivered.append(item.label)
+                if item.alert_id >= 0:                # a restart before the notice must still name it
+                    self.recovered.append(item.alert_id)
         if self.undelivered and not self.pending:
             lost = Message("Footprint: alerts were not delivered",
                            "These never reached your phone. They are saved in the Alerts tab:\n"
                            + "\n".join(_digest_lines(self.undelivered)), NORMAL, ("warning",), self.cfg.alerts_url)
             if self._push(lost):
                 self.undelivered.clear()
-                # The notice lists the first few and counts the rest, so every recovered row is now reported.
+                # The notice lists the first few and counts the rest, so every row owed a notice is now reported.
                 for alert_id in self.recovered:       # a later restart must not report them again
-                    self._mark(alert_id, False, "reported undelivered after a restart")
+                    self._mark(alert_id, False, "reported undelivered")
                 self.recovered.clear()
         if self.held and self._window_room(now):
             digest = Message("Footprint: warnings held back earlier",
