@@ -623,8 +623,9 @@ class Watcher:
                            + "\n".join(_digest_lines(self.undelivered)), NORMAL, ("warning",), self.cfg.alerts_url)
             if self._push(lost):
                 self.undelivered.clear()
-                for alert_id in self.recovered:       # so the next restart does not name them again
-                    self._mark(alert_id, False, "named in a notice after a restart")
+                # The notice lists the first few and counts the rest, so every recovered row is now reported.
+                for alert_id in self.recovered:       # a later restart must not report them again
+                    self._mark(alert_id, False, "reported undelivered after a restart")
                 self.recovered.clear()
         if self.held and self._window_room(now):
             digest = Message("Footprint: warnings held back earlier",
