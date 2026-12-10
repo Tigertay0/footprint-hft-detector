@@ -626,9 +626,8 @@ class Watcher:
             if self._push(lost):
                 self.undelivered.clear()
                 # The notice lists the first few and counts the rest, so every row owed a notice is now reported.
-                for alert_id in self.recovered:       # a later restart must not report them again
-                    self._mark(alert_id, False, "reported undelivered")
-                self.recovered.clear()
+                # A row whose mark write fails stays in self.recovered, so the next flush retries it.
+                self.recovered = [i for i in self.recovered if not self._mark(i, False, "reported undelivered")]
         if self.held and self._window_room(now):
             digest = Message("Footprint: warnings held back earlier",
                              "Held back by the hourly limit:\n" + "\n".join(_digest_lines([p.label for p in self.held])),
@@ -639,13 +638,16 @@ class Watcher:
                     self._mark(item.alert_id, True, "sent in digest")
                 self.held.clear()
 
-    def _mark(self, alert_id: int, delivered: bool, note: str) -> None:
+    def _mark(self, alert_id: int, delivered: bool, note: str) -> bool:
+        """Returns whether the write succeeded, so a caller tracking ids can retry the ones that failed."""
         if alert_id < 0:
-            return
+            return True
         try:
             self.store.mark_notified(alert_id, delivered, note)
+            return True
         except Exception:                             # noqa: BLE001
             log.exception("could not update the alert history")
+            return False
 
 
 def _digest_lines(labels: list[str]) -> list[str]:
